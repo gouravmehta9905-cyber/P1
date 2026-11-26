@@ -1,16 +1,27 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import axios from 'axios';
-
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:8080';
+import { useRouter } from 'next/navigation';
+import {
+  DEFAULT_MENU_ITEMS,
+  DEFAULT_TABLES,
+  MenuItemData,
+  OrderItemPayload,
+  TableItem,
+  fetchMenuData,
+  fetchTablesData,
+  submitOrderData,
+} from '@/lib/robmsApi';
 
 export default function MenuPage() {
-  const [menu, setMenu] = useState<any[]>([]);
-  const [cart, setCart] = useState<any[]>([]);
-  const [tables, setTables] = useState<any[]>([]);
+  const router = useRouter();
+  const [menu, setMenu] = useState<MenuItemData[]>(DEFAULT_MENU_ITEMS);
+  const [cart, setCart] = useState<OrderItemPayload[]>([]);
+  const [tables, setTables] = useState<TableItem[]>(DEFAULT_TABLES);
   const [tableId, setTableId] = useState<number>(1);
+  const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [statusMessage, setStatusMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   useEffect(() => {
     let paramTableId: string | null = null;
@@ -18,122 +29,153 @@ export default function MenuPage() {
       const params = new URLSearchParams(window.location.search);
       paramTableId = params.get('tableId');
     }
-    if (paramTableId) {
+    if (paramTableId && !Number.isNaN(Number(paramTableId))) {
       setTableId(Number(paramTableId));
     }
 
-    axios.get(`${API_BASE}/api/menu/available`)
-      .then(res => setMenu(res.data))
-      .catch(() => {
-        setMenu([
-          { id: 1, name: 'Coca Cola', price: 203.59, category: 'Beverages' },
-          { id: 2, name: 'Fanta', price: 203.59, category: 'Beverages' },
-          { id: 3, name: 'Cola', price: 203.59, category: 'Beverages' },
-          { id: 4, name: 'Lemon Soda', price: 204.20, category: 'Beverages' },
-          { id: 5, name: 'Ice Coffee', price: 208.39, category: 'Beverages' },
-          { id: 6, name: 'Cold Tea', price: 203.59, category: 'Beverages' },
-          { id: 7, name: 'Oreo Shake', price: 210.79, category: 'Beverages' },
-          { id: 8, name: 'Fried Rice', price: 223.99, category: 'Main Course' },
-          { id: 9, name: 'Jeera Rice', price: 220.39, category: 'Main Course' },
-          { id: 10, name: 'Veg Rice', price: 219.19, category: 'Main Course' },
-          { id: 11, name: 'Butter Roti', price: 205.99, category: 'Main Course' },
-          { id: 12, name: 'Naan', price: 207.19, category: 'Main Course' },
-          { id: 13, name: 'Garlic Naan', price: 209.59, category: 'Main Course' },
-          { id: 14, name: 'Paneer Butter Masala', price: 226.39, category: 'Main Course' },
-          { id: 15, name: 'Chicken Curry', price: 227.59, category: 'Main Course' },
-          { id: 16, name: 'Dal Fry', price: 220.39, category: 'Main Course' },
-          { id: 17, name: 'French Fries', price: 205.99, category: 'Snacks' },
-          { id: 18, name: 'Burger', price: 217.99, category: 'Snacks' },
-          { id: 19, name: 'Sandwich', price: 216.79, category: 'Snacks' },
-          { id: 20, name: 'Ice Cream', price: 208.39, category: 'Desserts' },
-          { id: 21, name: 'Brownie', price: 211.99, category: 'Desserts' },
-          { id: 22, name: 'Gulab Jamun', price: 210.79, category: 'Desserts' },
-        ]);
-      });
+    fetchMenuData().then(({ menu: fetchedMenu }) => {
+      if (fetchedMenu.length > 0) {
+        setMenu(fetchedMenu);
+      }
+    });
 
-    axios.get(`${API_BASE}/api/tables`)
-      .then(res => {
-        if (res.data && res.data.length > 0) {
-          setTables(res.data);
-          if (paramTableId) {
-            setTableId(Number(paramTableId));
-          } else {
-            setTableId(res.data[0].id);
-          }
-        }
-      })
-      .catch(() => {
-        const fallbackTables = Array.from({ length: 12 }, (_, idx) => ({
-          id: idx + 1,
-          name: `Table ${idx + 1}`,
-          status: 'available',
-        }));
-          setTables(fallbackTables);
-        if (paramTableId) {
+    fetchTablesData().then(({ tables: fetchedTables }) => {
+      if (fetchedTables.length > 0) {
+        setTables(fetchedTables);
+        if (paramTableId && !Number.isNaN(Number(paramTableId))) {
           setTableId(Number(paramTableId));
         } else {
-          setTableId(1);
+          setTableId(fetchedTables[0].id);
         }
-      });
+      }
+    });
   }, []);
 
-  const addToCart = (item: any) => {
-    setCart(prev => {
-      const existing = prev.find(i => i.menuItem.id === item.id);
+  const categories = ['All', ...Array.from(new Set(menu.map((item) => item.category)))];
+  const visibleMenu =
+    selectedCategory === 'All'
+      ? menu
+      : menu.filter((item) => item.category === selectedCategory);
+
+  const addToCart = (item: MenuItemData) => {
+    setCart((prev) => {
+      const existing = prev.find((i) => i.menuItem.id === item.id);
       if (existing) {
-        return prev.map(i => i.menuItem.id === item.id ? { ...i, quantity: i.quantity + 1 } : i);
+        return prev.map((i) =>
+          i.menuItem.id === item.id ? { ...i, quantity: i.quantity + 1 } : i
+        );
       }
-      return [...prev, { menuItem: item, quantity: 1, specialInstructions: '', priceAtOrderTime: item.price }];
+      return [
+        ...prev,
+        {
+          menuItem: item,
+          quantity: 1,
+          specialInstructions: '',
+          priceAtOrderTime: item.price,
+        },
+      ];
     });
+  };
+
+  const updateQuantity = (menuItemId: number, delta: number) => {
+    setCart((prev) =>
+      prev
+        .map((item) =>
+          item.menuItem.id === menuItemId
+            ? { ...item, quantity: item.quantity + delta }
+            : item
+        )
+        .filter((item) => item.quantity > 0)
+    );
   };
 
   const submitOrder = async () => {
     if (cart.length === 0) return;
     setIsSubmitting(true);
-
-    const payload = {
-      table: { id: tableId },
-      items: cart
-    };
+    setStatusMessage(null);
 
     try {
-      await axios.post(`${API_BASE}/api/orders`, payload);
+      const { order } = await submitOrderData(tableId, cart);
       setCart([]);
-      alert('Order sent to kitchen!');
-    } catch (err) {
-      alert('Failed to connect to backend. Ensure Spring Boot is running.');
+      setStatusMessage({
+        type: 'success',
+        text: `Order #${order.id} sent to kitchen! Table is now occupied. Opening Floor Map...`,
+      });
+      setTimeout(() => {
+        router.push('/dashboard');
+      }, 900);
+    } catch {
+      setStatusMessage({
+        type: 'error',
+        text: 'Failed to submit order. Please try again.',
+      });
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  const total = cart.reduce((sum, item) => sum + (item.priceAtOrderTime * item.quantity), 0);
+  const total = cart.reduce(
+    (sum, item) => sum + Number(item.priceAtOrderTime) * Number(item.quantity),
+    0
+  );
 
   return (
-    <div className="min-h-screen bg-background p-8 flex gap-8">
+    <div className="min-h-screen bg-background p-6 md:p-8 flex flex-col lg:flex-row gap-8">
       <div className="flex-1">
-        <h1 className="text-3xl font-bold text-white mb-8">Digital Menu</h1>
+        <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
+          <div>
+            <h1 className="text-3xl font-bold text-white">Digital Menu</h1>
+            <p className="text-sm text-muted-foreground mt-1">
+              Select items for your table and send the order straight to the kitchen.
+            </p>
+          </div>
+          <button
+            onClick={() => router.push('/dashboard')}
+            className="rounded-lg border border-white/10 bg-white/5 px-4 py-2 text-sm text-gray-200 hover:bg-white/10 transition"
+          >
+            Back to Floor Map
+          </button>
+        </div>
+
+        <div className="flex flex-wrap gap-2 mb-6">
+          {categories.map((category) => (
+            <button
+              key={category}
+              onClick={() => setSelectedCategory(category)}
+              className={`rounded-full px-4 py-1.5 text-sm font-medium transition ${
+                selectedCategory === category
+                  ? 'bg-primary text-white shadow-[0_0_15px_rgba(59,130,246,0.4)]'
+                  : 'border border-white/10 bg-white/5 text-gray-300 hover:bg-white/10'
+              }`}
+            >
+              {category}
+            </button>
+          ))}
+        </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {menu.map(item => (
-            <div key={item.id} className="rounded-xl border border-white/10 bg-white/5 p-5 flex items-center justify-between gap-4">
+          {visibleMenu.map((item) => (
+            <div
+              key={item.id}
+              className="rounded-xl border border-white/10 bg-white/5 p-5 flex items-center justify-between gap-4 hover:border-white/20 transition"
+            >
               <div>
-                <p className="text-sm uppercase text-gray-400">{item.category}</p>
-                <h2 className="text-xl font-semibold text-white">{item.name}</h2>
-                <p className="text-white/70">₹{item.price}</p>
+                <p className="text-xs uppercase tracking-wider text-gray-400">{item.category}</p>
+                <h2 className="text-xl font-semibold text-white mt-0.5">{item.name}</h2>
+                <p className="text-emerald-300 font-medium mt-1">₹{Number(item.price).toFixed(2)}</p>
               </div>
               <button
                 onClick={() => addToCart(item)}
-                className="rounded-xl bg-primary px-4 py-2 text-white"
+                className="rounded-xl bg-primary hover:bg-primary/90 px-4 py-2 text-white font-bold transition"
               >
-                +
+                + Add
               </button>
             </div>
           ))}
         </div>
       </div>
 
-      <div className="w-96 glass-card p-6 flex flex-col h-[90vh] sticky top-8">
+      <div className="w-full lg:w-96 glass-card p-6 flex flex-col lg:h-[90vh] lg:sticky lg:top-8">
         <h2 className="text-2xl font-bold text-white mb-6">Current Order</h2>
 
         <div className="mb-6">
@@ -143,7 +185,7 @@ export default function MenuPage() {
             value={tableId}
             onChange={(e) => setTableId(Number(e.target.value))}
           >
-            {tables.map(table => (
+            {tables.map((table) => (
               <option key={table.id} value={table.id}>
                 {table.name} - {table.status}
               </option>
@@ -151,13 +193,48 @@ export default function MenuPage() {
           </select>
         </div>
 
+        {statusMessage && (
+          <div
+            className={`mb-4 rounded-xl border px-4 py-3 text-sm ${
+              statusMessage.type === 'success'
+                ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200'
+                : 'border-red-500/40 bg-red-500/15 text-red-200'
+            }`}
+          >
+            {statusMessage.text}
+          </div>
+        )}
+
         <div className="flex-1 overflow-y-auto space-y-4">
-          {cart.map((item, idx) => (
-            <div key={idx} className="flex justify-between text-white border-b border-white/5 pb-2">
+          {cart.map((item) => (
+            <div
+              key={item.menuItem.id}
+              className="flex items-center justify-between gap-3 text-white border-b border-white/5 pb-3"
+            >
               <div>
-                <p className="font-semibold">{item.quantity}x {item.menuItem.name}</p>
+                <p className="font-semibold">{item.menuItem.name}</p>
+                <p className="text-xs text-gray-400">
+                  ₹{Number(item.priceAtOrderTime).toFixed(2)} each
+                </p>
               </div>
-              <p>₹{(item.priceAtOrderTime * item.quantity).toFixed(2)}</p>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => updateQuantity(item.menuItem.id, -1)}
+                  className="h-7 w-7 rounded-lg bg-white/10 hover:bg-white/20 text-white font-bold"
+                >
+                  -
+                </button>
+                <span className="w-5 text-center font-semibold">{item.quantity}</span>
+                <button
+                  onClick={() => updateQuantity(item.menuItem.id, 1)}
+                  className="h-7 w-7 rounded-lg bg-white/10 hover:bg-white/20 text-white font-bold"
+                >
+                  +
+                </button>
+                <span className="w-20 text-right font-semibold">
+                  ₹{(Number(item.priceAtOrderTime) * Number(item.quantity)).toFixed(2)}
+                </span>
+              </div>
             </div>
           ))}
           {cart.length === 0 && <p className="text-gray-500 text-center mt-10">Cart is empty</p>}
@@ -171,7 +248,7 @@ export default function MenuPage() {
           <button
             onClick={submitOrder}
             disabled={cart.length === 0 || isSubmitting}
-            className="w-full py-4 bg-primary text-white font-bold rounded-xl disabled:opacity-50"
+            className="w-full py-4 bg-primary hover:bg-primary/90 text-white font-bold rounded-xl disabled:opacity-50 transition"
           >
             {isSubmitting ? 'Sending...' : 'Send to Kitchen'}
           </button>

@@ -1,7 +1,10 @@
 package com.robms.controller;
 
+import com.robms.model.MenuItem;
 import com.robms.model.Order;
+import com.robms.model.OrderItem;
 import com.robms.model.TableEntity;
+import com.robms.repository.MenuItemRepository;
 import com.robms.repository.OrderRepository;
 import com.robms.repository.TableRepository;
 import java.math.BigDecimal;
@@ -21,6 +24,9 @@ public class OrderController {
 
     @Autowired
     private TableRepository tableRepository;
+
+    @Autowired
+    private MenuItemRepository menuItemRepository;
 
     @Autowired
     private SimpMessagingTemplate messagingTemplate;
@@ -44,7 +50,23 @@ public class OrderController {
 
     @PostMapping
     public Order createOrder(@RequestBody Order order) {
+        if (order.getStatus() == null || order.getStatus().isBlank()) {
+            order.setStatus("pending");
+        }
+
         if (order.getItems() != null) {
+            for (OrderItem item : order.getItems()) {
+                if (item.getMenuItem() != null && item.getMenuItem().getId() != null) {
+                    MenuItem menuItem = menuItemRepository.findById(item.getMenuItem().getId())
+                            .orElseThrow(() -> new IllegalArgumentException("Menu item does not exist: " + item.getMenuItem().getId()));
+                    item.setMenuItem(menuItem);
+                    if (item.getPriceAtOrderTime() == null) {
+                        item.setPriceAtOrderTime(menuItem.getPrice());
+                    }
+                }
+                item.setOrder(order);
+            }
+
             BigDecimal total = order.getItems().stream()
                     .map(item -> item.getPriceAtOrderTime().multiply(new BigDecimal(item.getQuantity())))
                     .reduce(BigDecimal.ZERO, BigDecimal::add);
@@ -59,19 +81,16 @@ public class OrderController {
                     : table.getCurrentBillAmount();
             table.setStatus("occupied");
             table.setCurrentBillAmount(currentBill.add(order.getTotalAmount()));
-            order.setTable(tableRepository.save(table));
+            TableEntity savedTable = tableRepository.save(table);
+            order.setTable(savedTable);
+            messagingTemplate.convertAndSend("/topic/tables", savedTable);
         }
 
-        // Link all items to this order to maintain bidirectional relationship
-        if (order.getItems() != null) {
-            order.getItems().forEach(item -> item.setOrder(order));
-        }
-        
         Order savedOrder = orderRepository.save(order);
-        
-        // Broadcast the new order to all connected Kitchen Display Systems
+
+        // Broadcast the new order to all connected Kitchen Display Systems and Floor Map
         messagingTemplate.convertAndSend("/topic/orders", savedOrder);
-        
+
         return savedOrder;
     }
 
@@ -81,18 +100,28 @@ public class OrderController {
                 .map(order -> {
                     order.setStatus(status);
                     Order updatedOrder = orderRepository.save(order);
-                    
-                    // When bill is settled, clear table's bill amount and mark as available
-                    if ("billed".equals(status) && order.getTable() != null) {
+
+                    // Clear table only when no active unbilled orders remain
+                    if (("billed".equals(status) || "cancelled".equals(status)) && order.getTable() != null) {
                         TableEntity table = order.getTable();
-                        table.setStatus("available");
-                        table.setCurrentBillAmount(new java.math.BigDecimal("0"));
-                        tableRepository.save(table);
+                        List<Order> remaining = orderRepository.findByTableIdAndStatusNotIn(
+                                table.getId(), List.of("billed", "cancelled"));
+                        if (remaining.isEmpty()) {
+                            table.setStatus("available");
+                            table.setCurrentBillAmount(BigDecimal.ZERO);
+                        } else {
+                            BigDecimal remainingBill = remaining.stream()
+                                    .map(o -> o.getTotalAmount() == null ? BigDecimal.ZERO : o.getTotalAmount())
+                                    .reduce(BigDecimal.ZERO, BigDecimal::add);
+                            table.setCurrentBillAmount(remainingBill);
+                        }
+                        TableEntity savedTable = tableRepository.save(table);
+                        messagingTemplate.convertAndSend("/topic/tables", savedTable);
                     }
-                    
-                    // Broadcast the status change (e.g. 'ready') back to the front desk
+
+                    // Broadcast the status change (e.g. 'preparing', 'ready', 'billed')
                     messagingTemplate.convertAndSend("/topic/orders", updatedOrder);
-                    
+
                     return ResponseEntity.ok(updatedOrder);
                 })
                 .orElse(ResponseEntity.notFound().build());

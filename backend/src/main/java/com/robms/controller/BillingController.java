@@ -27,7 +27,7 @@ public class BillingController {
 
     @GetMapping("/table/{tableId}")
     public ResponseEntity<?> getBillForTable(@PathVariable Long tableId) {
-        List<Order> unbilledOrders = orderRepository.findByTableIdAndStatusNot(tableId, "billed");
+        List<Order> unbilledOrders = orderRepository.findByTableIdAndStatusNotIn(tableId, List.of("billed", "cancelled"));
         if (unbilledOrders.isEmpty()) {
             return ResponseEntity.notFound().build();
         }
@@ -50,7 +50,7 @@ public class BillingController {
 
     @PostMapping("/checkout/{tableId}")
     public ResponseEntity<?> checkoutTable(@PathVariable Long tableId) {
-        List<Order> unbilledOrders = orderRepository.findByTableIdAndStatusNot(tableId, "billed");
+        List<Order> unbilledOrders = orderRepository.findByTableIdAndStatusNotIn(tableId, List.of("billed", "cancelled"));
         unbilledOrders.forEach(order -> {
             order.setStatus("billed");
             Order billedOrder = orderRepository.save(order);
@@ -60,7 +60,8 @@ public class BillingController {
         tableRepository.findById(tableId).ifPresent(table -> {
             table.setStatus("available");
             table.setCurrentBillAmount(BigDecimal.ZERO);
-            tableRepository.save(table);
+            TableEntity savedTable = tableRepository.save(table);
+            messagingTemplate.convertAndSend("/topic/tables", savedTable);
         });
 
         return ResponseEntity.ok().build();
